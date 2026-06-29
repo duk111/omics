@@ -11,7 +11,7 @@ _VALID_LOG_LEVELS = {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}
 
 @dataclass
 class AnalysisConfig:
-    """Configuration container for the LOENet association workflow."""
+    """Configuration container for the AOI-Net causal workflow."""
 
     # -- Project ------------------------------------------------------------------
     output_dir: str = "results"
@@ -24,52 +24,26 @@ class AnalysisConfig:
     trans_log2: bool = False
     metab_log2: bool = True
 
-    # -- Screening ------------------------------------------------------------------
-    screen_top_k_per_method: int = 1000
-    fdr_alpha: float = 0.05
-
-    # -- LOENet ---------------------------------------------------------------------
+    # -- AOI-Net --------------------------------------------------------------------
     max_lag: int = 3
-    use_delta_y: bool = True
     n_pcs: int = 2
-    candidate_top_corr: int = 300
-    candidate_top_lag: int = 200
-    candidate_top_mi: int = 300
-    max_candidate_genes: int = 300
+    prescreen_top_k: int = 500
     orthogonal_model: str = "ridge"
     crossfit: str = "leave-one-environment-out"
-    bootstrap: int = 100
-    min_stability: float = 0.30
-    min_edge_score: float = 0.60
+    gamma_grid: Tuple[float, ...] = field(default_factory=lambda: (1.0, 2.0, 4.0, 8.0, 16.0))
+    target_q: int = 10
+    target_pfer: float = 1.0
+    pi_threshold: float | None = None
+    cpss_repeats: int = 50
+    lambda_grid_size: int = 24
+    group_lasso_max_iter: int = 1000
+    group_lasso_tol: float = 1e-5
+    gene_score_support_weight: float = 0.5
     known_salt_gene_file: str | None = None
-    theta_ridge_lambda: float = 1e-6
     reliability_weight_epsilon: float = 1e-6
-
-    # -- XGBoost --------------------------------------------------------------------
-    xgb_n_estimators: int = 200
-    xgb_max_depth: int = 6
-    xgb_learning_rate: float = 0.10
-    xgb_subsample: float = 0.80
-    xgb_colsample_bytree: float = 0.80
-
-    # -- ElasticNet ----------------------------------------------------------------
-    elastic_net_alpha_search: bool = True
-    elastic_net_fixed_alpha: float = 0.01
-    elastic_net_l1_ratio: float = 0.50
-    elastic_net_l1_ratio_grid: Tuple[float, ...] = field(
-        default_factory=lambda: (0.10, 0.30, 0.50, 0.70, 0.90, 0.95, 0.99)
-    )
-    elastic_net_max_iter: int = 20000
-
-    # -- Model selection ----------------------------------------------------------
-    selection_ratio: float = 0.20
-    min_features: int = 10
-    max_features: int = 50
 
     # -- Runtime ------------------------------------------------------------------
     n_threads: int = -1
-    cv_folds: int = 5
-    export_audit_tables: bool = False
     log_level: str = "INFO"
 
     def __post_init__(self) -> None:
@@ -86,87 +60,53 @@ class AnalysisConfig:
             )
         if self.log_level not in _VALID_LOG_LEVELS:
             raise ValueError(f"log_level must be one of: {sorted(_VALID_LOG_LEVELS)}.")
-        if self.screen_top_k_per_method < 1:
-            raise ValueError("screen_top_k_per_method must be at least 1.")
         if not (0 <= self.missing_feature_threshold < 1):
             raise ValueError("missing_feature_threshold must be within [0, 1).")
         if self.knn_neighbors < 1:
             raise ValueError("knn_neighbors must be at least 1.")
-        if not (0 < self.fdr_alpha <= 1):
-            raise ValueError("fdr_alpha must be within (0, 1].")
-        if not (0 < self.selection_ratio <= 1):
-            raise ValueError("selection_ratio must be within (0, 1].")
         if self.max_lag < 1:
             raise ValueError("max_lag must be at least 1.")
         if self.n_pcs < 0:
             raise ValueError("n_pcs must be non-negative.")
-        if self.candidate_top_corr < 1 or self.candidate_top_lag < 1 or self.candidate_top_mi < 1:
-            raise ValueError("candidate top-k parameters must be at least 1.")
-        if self.max_candidate_genes < 1:
-            raise ValueError("max_candidate_genes must be at least 1.")
+        if self.prescreen_top_k < 1:
+            raise ValueError("prescreen_top_k must be at least 1.")
         self.orthogonal_model = str(self.orthogonal_model).lower().strip()
         if self.orthogonal_model != "ridge":
             raise ValueError("orthogonal_model currently supports only 'ridge'.")
         self.crossfit = str(self.crossfit).lower().strip()
         if self.crossfit != "leave-one-environment-out":
             raise ValueError("crossfit currently supports only 'leave-one-environment-out'.")
-        if self.bootstrap < 0:
-            raise ValueError("bootstrap must be non-negative.")
-        if not (0 <= self.min_stability <= 1):
-            raise ValueError("min_stability must be within [0, 1].")
-        if not (0 <= self.min_edge_score <= 1):
-            raise ValueError("min_edge_score must be within [0, 1].")
-        if self.theta_ridge_lambda < 0:
-            raise ValueError("theta_ridge_lambda must be non-negative.")
+        gamma_grid = tuple(sorted({float(value) for value in self.gamma_grid if float(value) >= 1.0}))
+        if not gamma_grid:
+            raise ValueError("gamma_grid must contain at least one value >= 1.")
+        self.gamma_grid = gamma_grid
+        if self.target_q < 1:
+            raise ValueError("target_q must be at least 1.")
+        if self.target_pfer <= 0:
+            raise ValueError("target_pfer must be positive.")
+        if self.pi_threshold is not None and not (0.5 < float(self.pi_threshold) < 1.0):
+            raise ValueError("pi_threshold must be within (0.5, 1.0) when provided.")
+        if self.cpss_repeats < 1:
+            raise ValueError("cpss_repeats must be at least 1.")
+        if self.lambda_grid_size < 3:
+            raise ValueError("lambda_grid_size must be at least 3.")
+        if self.group_lasso_max_iter < 10:
+            raise ValueError("group_lasso_max_iter must be at least 10.")
+        if self.group_lasso_tol <= 0:
+            raise ValueError("group_lasso_tol must be positive.")
+        if self.gene_score_support_weight < 0:
+            raise ValueError("gene_score_support_weight must be non-negative.")
         if self.reliability_weight_epsilon <= 0:
             raise ValueError("reliability_weight_epsilon must be positive.")
         self.known_salt_gene_file = (
             None if self.known_salt_gene_file is None else str(self.known_salt_gene_file).strip() or None
         )
-        if self.min_features <= 0 or self.max_features <= 0:
-            raise ValueError("min_features and max_features must be positive.")
-        if self.min_features > self.max_features:
-            raise ValueError("min_features cannot be larger than max_features.")
-        if self.cv_folds < 2:
-            raise ValueError("cv_folds must be at least 2.")
-        if self.elastic_net_fixed_alpha <= 0:
-            raise ValueError("elastic_net_fixed_alpha must be positive.")
-        if not (0 < self.elastic_net_l1_ratio <= 1):
-            raise ValueError("elastic_net_l1_ratio must be within (0, 1].")
-        if self.elastic_net_max_iter < 1000:
-            raise ValueError("elastic_net_max_iter must be at least 1000.")
-        if not self.elastic_net_l1_ratio_grid:
-            raise ValueError("elastic_net_l1_ratio_grid must not be empty.")
-        if self.xgb_n_estimators < 1:
-            raise ValueError("xgb_n_estimators must be at least 1.")
-        if self.xgb_max_depth < 1:
-            raise ValueError("xgb_max_depth must be at least 1.")
-        if self.xgb_learning_rate <= 0:
-            raise ValueError("xgb_learning_rate must be positive.")
-        if not (0 < self.xgb_subsample <= 1):
-            raise ValueError("xgb_subsample must be within (0, 1].")
-        if not (0 < self.xgb_colsample_bytree <= 1):
-            raise ValueError("xgb_colsample_bytree must be within (0, 1].")
-
-        cleaned_l1_ratio_grid = sorted(
-            {float(value) for value in self.elastic_net_l1_ratio_grid if 0 < float(value) <= 1}
-        )
-        if not cleaned_l1_ratio_grid:
-            raise ValueError("elastic_net_l1_ratio_grid values must be within (0, 1].")
-        self.elastic_net_l1_ratio_grid = tuple(cleaned_l1_ratio_grid)
-
         safe_mkdir(self.output_dir)
 
     def resolved_threads(self) -> int:
         if self.n_threads == -1:
             return max(1, os.cpu_count() or 1)
         return max(1, int(self.n_threads))
-
-    def target_feature_count(self, n_samples: int, n_features: int) -> int:
-        if n_features <= 0:
-            return 0
-        target_k = max(int(self.min_features), int(n_samples * self.selection_ratio))
-        return min(target_k, int(self.max_features), int(n_features))
 
     def to_dict(self) -> Dict[str, object]:
         return asdict(self)

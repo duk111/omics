@@ -5,7 +5,7 @@ import numpy as np
 import pandas as pd
 
 from . import config
-from .loenet import load_known_genes, run_loenet
+from .aoinet import load_known_genes, run_aoinet
 from .outputs import OBSOLETE_TABLE_FILES, TABLE_FILE_PREFIXES
 from .utils import get_logger, log_step, safe_mkdir, write_json
 
@@ -13,7 +13,7 @@ logger = get_logger()
 
 
 class MultiOmicsEngine:
-    """Core analysis engine for the LOENet causal candidate workflow."""
+    """Core analysis engine for the AOI-Net causal workflow."""
 
     def __init__(self, adata: ad.AnnData, cfg: config.AnalysisConfig):
         self.plot_adata = adata.copy()
@@ -46,9 +46,9 @@ class MultiOmicsEngine:
 
     def _validate_adata(self) -> None:
         if self.adata.n_obs < 3:
-            raise ValueError("At least 3 samples are required to run LOENet.")
+            raise ValueError("At least 3 samples are required to run AOI-Net.")
         if self.adata.n_vars < 2:
-            raise ValueError("At least 2 genes are required to run LOENet.")
+            raise ValueError("At least 2 genes are required to run AOI-Net.")
         if "metabolomics" not in self.adata.obsm and "metabolomics_scaled" not in self.adata.obsm:
             raise KeyError("AnnData must contain metabolomics data in obsm['metabolomics'].")
         if len(self.adata.uns.get("metabolite_names", [])) == 0:
@@ -57,7 +57,7 @@ class MultiOmicsEngine:
         missing_obs = sorted(required_obs.difference(self.adata.obs.columns))
         if missing_obs:
             raise ValueError(
-                "LOENet requires parsed sample metadata in adata.obs. "
+                "AOI-Net requires parsed sample metadata in adata.obs. "
                 f"Missing columns: {missing_obs}."
             )
 
@@ -84,10 +84,10 @@ class MultiOmicsEngine:
 
     def run_all(self) -> None:
         logger.info("=" * 80)
-        logger.info("OmicsPrism Core - LOENet Analysis Started")
+        logger.info("OmicsPrism Core - AOI-Net Analysis Started")
         logger.info("=" * 80)
 
-        with log_step(logger, "LOENet causal candidate modeling"):
+        with log_step(logger, "AOI-Net causal modeling"):
             self._run_association_analysis()
 
         with log_step(logger, "Saving outputs"):
@@ -97,7 +97,7 @@ class MultiOmicsEngine:
 
     def _run_association_analysis(self) -> None:
         known_genes = load_known_genes(self.config.known_salt_gene_file)
-        self.ml_results = run_loenet(self.adata, self.config, known_genes=known_genes)
+        self.ml_results = run_aoinet(self.adata, self.config, known_genes=known_genes)
 
     def save_results(self) -> None:
         out_dir = safe_mkdir(self.config.output_dir)
@@ -111,9 +111,9 @@ class MultiOmicsEngine:
             if isinstance(table, pd.DataFrame):
                 table.to_csv(out_dir / filename, index=False)
 
-        loenet_metadata = self.ml_results.get("metadata", {})
-        if isinstance(loenet_metadata, dict):
-            self.run_metadata.update(loenet_metadata)
+        aoinet_metadata = self.ml_results.get("metadata", {})
+        if isinstance(aoinet_metadata, dict):
+            self.run_metadata.update(aoinet_metadata)
 
         write_json(
             {
@@ -123,4 +123,4 @@ class MultiOmicsEngine:
             out_dir / "analysis_metadata.json",
         )
 
-        logger.info("LOENet result tables have been exported to %s", out_dir)
+        logger.info("AOI-Net result tables have been exported to %s", out_dir)
