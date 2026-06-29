@@ -1,23 +1,5 @@
 #!/usr/bin/env python3
-"""Simple entry point for the OmicsPrism association pipeline.
-
-Usage:
-    python run.py \\
-        --gene-csv data/raw_count.csv \\
-        --metab-csv data/metab.csv \\
-        --group-csv data/group.csv \\
-        --output-dir results \\
-        [--screen-top-k 1000] \\
-        [--fdr-alpha 0.05] \\
-        [--selection-ratio 0.20]
-
-Produces:
-    results/T01_Metabolite_Association_Summary.csv
-    results/T02_High_Confidence_Network.csv
-    results/T03_Key_Gene_Summary.csv
-    results/analysis_metadata.json
-    results/OmicsPrism_Final_State.h5ad
-"""
+"""Command-line entry point for the OmicsPrism LOENet pipeline."""
 
 from __future__ import annotations
 
@@ -33,69 +15,37 @@ from omicsprism import AnalysisConfig, MultiOmicsEngine, load_as_anndata, prepro
 
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="OmicsPrism — gene-metabolite association analysis",
+        description="OmicsPrism LOENet gene-metabolite causal candidate analysis",
     )
-    parser.add_argument(
-        "--gene-csv", required=True, type=str,
-        help="Path to the gene expression CSV table (features × samples).",
-    )
-    parser.add_argument(
-        "--metab-csv", required=True, type=str,
-        help="Path to the metabolite abundance CSV table (features × samples).",
-    )
-    parser.add_argument(
-        "--group-csv", required=True, type=str,
-        help="Path to the sample group table (columns: sample_id, group1, group2).",
-    )
-    parser.add_argument(
-        "--output-dir", default="results", type=str,
-        help="Directory for output files (default: results).",
-    )
-    parser.add_argument(
-        "--random-state", default=42, type=int,
-    )
-    parser.add_argument(
-        "--missing-feature-threshold", default=0.5, type=float,
-    )
-    parser.add_argument(
-        "--knn-neighbors", default=5, type=int,
-    )
-    parser.add_argument(
-        "--trans-log2", action="store_true", default=False,
-    )
-    parser.add_argument(
-        "--screen-top-k", default=1000, type=int,
-    )
-    parser.add_argument(
-        "--fdr-alpha", default=0.05, type=float,
-    )
-    parser.add_argument(
-        "--selection-ratio", default=0.20, type=float,
-    )
-    parser.add_argument(
-        "--min-features", default=10, type=int,
-    )
-    parser.add_argument(
-        "--max-features", default=50, type=int,
-    )
-    parser.add_argument(
-        "--n-threads", default=-1, type=int,
-    )
-    parser.add_argument(
-        "--log-level", default="INFO", type=str,
-    )
-    parser.add_argument(
-        "--export-audit-tables", action="store_true", default=False,
-    )
+    parser.add_argument("--gene-csv", required=True, type=str)
+    parser.add_argument("--metab-csv", required=True, type=str)
+    parser.add_argument("--group-csv", required=True, type=str)
+    parser.add_argument("--output-dir", default="results", type=str)
+    parser.add_argument("--random-state", default=42, type=int)
+    parser.add_argument("--missing-feature-threshold", default=0.5, type=float)
+    parser.add_argument("--knn-neighbors", default=5, type=int)
+    parser.add_argument("--trans-log2", action="store_true", default=False)
+    parser.add_argument("--no-metab-log2", action="store_true", default=False)
+    parser.add_argument("--max-lag", default=3, type=int)
+    parser.add_argument("--n-pcs", default=2, type=int)
+    parser.add_argument("--candidate-top-corr", default=300, type=int)
+    parser.add_argument("--candidate-top-lag", default=200, type=int)
+    parser.add_argument("--candidate-top-mi", default=300, type=int)
+    parser.add_argument("--max-candidate-genes", default=300, type=int)
+    parser.add_argument("--orthogonal-model", default="ridge", type=str)
+    parser.add_argument("--crossfit", default="leave-one-environment-out", type=str)
+    parser.add_argument("--bootstrap", default=100, type=int)
+    parser.add_argument("--min-stability", default=0.30, type=float)
+    parser.add_argument("--min-edge-score", default=0.60, type=float)
+    parser.add_argument("--known-salt-gene-file", default=None, type=str)
+    parser.add_argument("--n-threads", default=-1, type=int)
+    parser.add_argument("--log-level", default="INFO", type=str)
     return parser
 
 
 def main() -> None:
     args = _build_parser().parse_args()
 
-    # ------------------------------------------------------------------
-    # 1. Build config
-    # ------------------------------------------------------------------
     cfg = AnalysisConfig(
         output_dir=args.output_dir,
         group_table_path=args.group_csv,
@@ -103,19 +53,23 @@ def main() -> None:
         missing_feature_threshold=args.missing_feature_threshold,
         knn_neighbors=args.knn_neighbors,
         trans_log2=args.trans_log2,
-        screen_top_k_per_method=args.screen_top_k,
-        fdr_alpha=args.fdr_alpha,
-        selection_ratio=args.selection_ratio,
-        min_features=args.min_features,
-        max_features=args.max_features,
+        metab_log2=not args.no_metab_log2,
+        max_lag=args.max_lag,
+        n_pcs=args.n_pcs,
+        candidate_top_corr=args.candidate_top_corr,
+        candidate_top_lag=args.candidate_top_lag,
+        candidate_top_mi=args.candidate_top_mi,
+        max_candidate_genes=args.max_candidate_genes,
+        orthogonal_model=args.orthogonal_model,
+        crossfit=args.crossfit,
+        bootstrap=args.bootstrap,
+        min_stability=args.min_stability,
+        min_edge_score=args.min_edge_score,
+        known_salt_gene_file=args.known_salt_gene_file,
         n_threads=args.n_threads,
         log_level=args.log_level,
-        export_audit_tables=args.export_audit_tables,
     )
 
-    # ------------------------------------------------------------------
-    # 2. Load CSV → AnnData → preprocess
-    # ------------------------------------------------------------------
     adata = load_as_anndata(
         gene_path=args.gene_csv,
         metab_path=args.metab_csv,
@@ -127,17 +81,12 @@ def main() -> None:
         missing_feature_threshold=cfg.missing_feature_threshold,
         knn_neighbors=cfg.knn_neighbors,
         trans_log2=cfg.trans_log2,
+        metab_log2=cfg.metab_log2,
     )
 
-    # ------------------------------------------------------------------
-    # 3. Run association analysis
-    # ------------------------------------------------------------------
     engine = MultiOmicsEngine(adata, cfg)
     engine.run_all()
 
-    # ------------------------------------------------------------------
-    # 4. Save final AnnData state
-    # ------------------------------------------------------------------
     h5ad_path = Path(cfg.output_dir) / "OmicsPrism_Final_State.h5ad"
     engine.adata.write_h5ad(h5ad_path)
     print(f"Final state saved to: {h5ad_path}")

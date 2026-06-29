@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "omicsprism"
-version = "0.5.0"
-description = "Transcriptome-metabolome association analysis — core pipeline"
+version = "0.6.0"
+description = "Transcriptome-metabolome LOENet causal candidate analysis"
 readme = "README.md"
 authors = [
     { name = "Your Name", email = "your.email@example.com" }
@@ -64,5 +64,5 @@ where = ["src"]
 include = ["omicsprism*"]
 
 [tool.pytest.ini_options]
-testpaths = ["tests"]
+testpaths = ["test"]
 addopts = "-q"

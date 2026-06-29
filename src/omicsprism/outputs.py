@@ -2,10 +2,12 @@ from __future__ import annotations
 
 # -- Result table file name constants (core association only, no modules) --------------------
 TABLE_FILE_PREFIXES = {
-    "metabolite_summary": "T01_Metabolite_Association_Summary.csv",
-    "high_confidence_network": "T02_High_Confidence_Network.csv",
-    "key_gene_summary": "T03_Key_Gene_Summary.csv",
-    "gene_scores_audit": "T99_Metabolite_Gene_Scoring_Audit.csv",
+    "metabolite_summary": "T01_LOENet_Metabolite_Summary.csv",
+    "causal_network": "T02_LOENet_Causal_Network.csv",
+    "all_edges": "T03_LOENet_All_Candidate_Edges.csv",
+    "gene_summary": "T04_LOENet_Gene_Summary.csv",
+    "env_summary": "T05_LOENet_EnvType_Summary.csv",
+    "known_gene_validation": "T06_LOENet_KnownGene_Validation.csv",
 }
 
 # -- Obsolete file names to clean up in the output directory ---------------------------------
@@ -21,6 +23,7 @@ OBSOLETE_TABLE_FILES = (
     "T08_Module_Eigengenes.csv",
     "T09_Module_Metabolite_Association.csv",
     "T10_Module_Summary.csv",
+    "T99_Metabolite_Gene_Scoring_Audit.csv",
 )
 
 __all__ = [

@@ -11,12 +11,7 @@ _VALID_LOG_LEVELS = {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}
 
 @dataclass
 class AnalysisConfig:
-    """Configuration container for the OmicsPrism core association workflow.
-
-    This is a stripped-down config containing only the parameters needed for
-    CSV loading → preprocessing → three-way screening → ElasticNet/XGBoost
-    modeling → RRA aggregation → edge-weight calculation → network export.
-    """
+    """Configuration container for the LOENet association workflow."""
 
     # -- Project ------------------------------------------------------------------
     output_dir: str = "results"
@@ -27,10 +22,28 @@ class AnalysisConfig:
     missing_feature_threshold: float = 0.5
     knn_neighbors: int = 5
     trans_log2: bool = False
+    metab_log2: bool = True
 
     # -- Screening ------------------------------------------------------------------
     screen_top_k_per_method: int = 1000
     fdr_alpha: float = 0.05
+
+    # -- LOENet ---------------------------------------------------------------------
+    max_lag: int = 3
+    use_delta_y: bool = True
+    n_pcs: int = 2
+    candidate_top_corr: int = 300
+    candidate_top_lag: int = 200
+    candidate_top_mi: int = 300
+    max_candidate_genes: int = 300
+    orthogonal_model: str = "ridge"
+    crossfit: str = "leave-one-environment-out"
+    bootstrap: int = 100
+    min_stability: float = 0.30
+    min_edge_score: float = 0.60
+    known_salt_gene_file: str | None = None
+    theta_ridge_lambda: float = 1e-6
+    reliability_weight_epsilon: float = 1e-6
 
     # -- XGBoost --------------------------------------------------------------------
     xgb_n_estimators: int = 200
@@ -83,6 +96,33 @@ class AnalysisConfig:
             raise ValueError("fdr_alpha must be within (0, 1].")
         if not (0 < self.selection_ratio <= 1):
             raise ValueError("selection_ratio must be within (0, 1].")
+        if self.max_lag < 1:
+            raise ValueError("max_lag must be at least 1.")
+        if self.n_pcs < 0:
+            raise ValueError("n_pcs must be non-negative.")
+        if self.candidate_top_corr < 1 or self.candidate_top_lag < 1 or self.candidate_top_mi < 1:
+            raise ValueError("candidate top-k parameters must be at least 1.")
+        if self.max_candidate_genes < 1:
+            raise ValueError("max_candidate_genes must be at least 1.")
+        self.orthogonal_model = str(self.orthogonal_model).lower().strip()
+        if self.orthogonal_model != "ridge":
+            raise ValueError("orthogonal_model currently supports only 'ridge'.")
+        self.crossfit = str(self.crossfit).lower().strip()
+        if self.crossfit != "leave-one-environment-out":
+            raise ValueError("crossfit currently supports only 'leave-one-environment-out'.")
+        if self.bootstrap < 0:
+            raise ValueError("bootstrap must be non-negative.")
+        if not (0 <= self.min_stability <= 1):
+            raise ValueError("min_stability must be within [0, 1].")
+        if not (0 <= self.min_edge_score <= 1):
+            raise ValueError("min_edge_score must be within [0, 1].")
+        if self.theta_ridge_lambda < 0:
+            raise ValueError("theta_ridge_lambda must be non-negative.")
+        if self.reliability_weight_epsilon <= 0:
+            raise ValueError("reliability_weight_epsilon must be positive.")
+        self.known_salt_gene_file = (
+            None if self.known_salt_gene_file is None else str(self.known_salt_gene_file).strip() or None
+        )
         if self.min_features <= 0 or self.max_features <= 0:
             raise ValueError("min_features and max_features must be positive.")
         if self.min_features > self.max_features:
