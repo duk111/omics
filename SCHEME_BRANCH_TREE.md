@@ -1,70 +1,44 @@
 # Scheme Version Branch Tree
 
-## Current Situation
+## Current State
 
-- Current branch: `exp/orthogonal-time-lag-dml`
-- Current branch role: Scheme 1 / LOENet implementation
-- Baseline commit: `79273dc Initial original OmicsPrism algorithm baseline`
-- Current LOENet changes are not committed yet.
-
-## Recommended Commit And Branch Plan
-
-1. Commit the current LOENet state on `exp/orthogonal-time-lag-dml`.
-   - Suggested commit message:
-     - `feat: implement scheme 1 LOENet workflow`
-   - Include source code, tests, and scheme documentation.
-   - Exclude generated result folders such as `results_loenet/` and `results_loenet1/`.
-
-2. Rename or keep the current branch as the Scheme 1 branch.
-   - Current name is acceptable:
-     - `exp/orthogonal-time-lag-dml`
-   - Clearer optional name:
-     - `scheme/01-loenet`
-
-3. Create two new branches from the Scheme 1 committed state.
-   - `scheme/02-<short-name>`
-   - `scheme/03-<short-name>`
-
-4. Implement each new方案 independently on its own branch.
-   - Do not mix Scheme 2 and Scheme 3 changes in the same branch.
-   - Keep shared fixes in a separate branch only if both schemes need them.
+- Baseline branch: `baseline/original-algorithm`
+- Scheme 1 branch: `exp/orthogonal-time-lag-dml`
+- Scheme 1 commit: `f33b454 feat: implement scheme 1 LOENet workflow`
+- New implementation branches created from Scheme 1:
+  - `方案2`
+  - `方案3`
+  - `方案4`
 
 ## Branch Tree
 
 ```text
 main
 └── baseline/original-algorithm
-    └── scheme/01-loenet
-        ├── scheme/02-new-plan-a
-        └── scheme/03-new-plan-b
+    └── exp/orthogonal-time-lag-dml  [方案1: LOENet]
+        ├── 方案2
+        ├── 方案3
+        └── 方案4
 ```
 
-## Concrete Commands Later
+## Workflow
 
 ```powershell
-# 1. Review current changes
-git status --short
-git diff --stat
+# Work on scheme 2
+git switch 方案2
 
-# 2. Exclude generated result folders if needed
-# Add results_loenet/ and results_loenet1/ to .gitignore before committing,
-# or leave them untracked.
+# Work on scheme 3
+git switch 方案3
 
-# 3. Commit current Scheme 1 implementation
-git add pyproject.toml run.py src test LOENet_Scheme1_Algorithm.md SCHEME_BRANCH_TREE.md
-git commit -m "feat: implement scheme 1 LOENet workflow"
+# Work on scheme 4
+git switch 方案4
 
-# 4. Optional: rename current branch to a clearer Scheme 1 name
-git branch -m scheme/01-loenet
-
-# 5. Create Scheme 2 and Scheme 3 branches from Scheme 1
-git switch -c scheme/02-new-plan-a
-git switch scheme/01-loenet
-git switch -c scheme/03-new-plan-b
+# Return to scheme 1
+git switch exp/orthogonal-time-lag-dml
 ```
 
 ## Notes
 
-- `scheme/02-new-plan-a` and `scheme/03-new-plan-b` should be renamed after the two new方案 names are clear.
-- If Scheme 2 or Scheme 3 should start from the original baseline instead of LOENet, create them from `baseline/original-algorithm` instead.
-- Generated outputs should not be committed unless they are small, intentional examples.
+- `方案2`, `方案3`, and `方案4` all start from the committed Scheme 1 LOENet state.
+- Generated result folders such as `results_loenet/` and `results_loenet1/` remain untracked and should normally not be committed.
+- If a later scheme must start from the original baseline instead of Scheme 1, create it from `baseline/original-algorithm` explicitly.
