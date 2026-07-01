@@ -11,7 +11,7 @@ _VALID_LOG_LEVELS = {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}
 
 @dataclass
 class AnalysisConfig:
-    """Configuration container for the LOENet association workflow."""
+    """Configuration container for the FAITH-Net association workflow."""
 
     # -- Project ------------------------------------------------------------------
     output_dir: str = "results"
@@ -22,13 +22,13 @@ class AnalysisConfig:
     missing_feature_threshold: float = 0.5
     knn_neighbors: int = 5
     trans_log2: bool = False
-    metab_log2: bool = True
+    metab_log2: bool = False
 
     # -- Screening ------------------------------------------------------------------
     screen_top_k_per_method: int = 1000
     fdr_alpha: float = 0.05
 
-    # -- LOENet ---------------------------------------------------------------------
+    # -- FAITH-Net -------------------------------------------------------------------
     max_lag: int = 3
     use_delta_y: bool = True
     n_pcs: int = 2
@@ -44,6 +44,18 @@ class AnalysisConfig:
     known_salt_gene_file: str | None = None
     theta_ridge_lambda: float = 1e-6
     reliability_weight_epsilon: float = 1e-6
+    faith_gamma_v_grid: Tuple[float, ...] = field(default_factory=lambda: (1.0, 2.0, 4.0, 8.0, 16.0))
+    faith_gamma_t: float = 1.0
+    faith_q: int = 50
+    faith_lambda_path_min_q: int = 5
+    faith_lambda_path_max_q: int = 80
+    faith_rho2: float = 0.5
+    faith_rho3: float = 0.2
+    faith_pi_thr: float = 0.75
+    faith_fista_max_iter: int = 300
+    faith_fista_tol: float = 1e-4
+    faith_lambda_path_size: int = 18
+    faith_min_metabolite_support: int = 2
 
     # -- XGBoost --------------------------------------------------------------------
     xgb_n_estimators: int = 200
@@ -120,6 +132,30 @@ class AnalysisConfig:
             raise ValueError("theta_ridge_lambda must be non-negative.")
         if self.reliability_weight_epsilon <= 0:
             raise ValueError("reliability_weight_epsilon must be positive.")
+        cleaned_gamma_grid = sorted({float(value) for value in self.faith_gamma_v_grid if float(value) >= 1.0})
+        if not cleaned_gamma_grid:
+            raise ValueError("faith_gamma_v_grid must contain at least one value >= 1.")
+        self.faith_gamma_v_grid = tuple(cleaned_gamma_grid)
+        if self.faith_gamma_t < 1.0:
+            raise ValueError("faith_gamma_t must be at least 1.")
+        if self.faith_q < 1:
+            raise ValueError("faith_q must be at least 1.")
+        if self.faith_lambda_path_min_q < 1 or self.faith_lambda_path_max_q < 1:
+            raise ValueError("faith lambda path q bounds must be positive.")
+        if self.faith_lambda_path_min_q > self.faith_lambda_path_max_q:
+            raise ValueError("faith_lambda_path_min_q cannot exceed faith_lambda_path_max_q.")
+        if self.faith_rho2 < 0 or self.faith_rho3 < 0:
+            raise ValueError("faith_rho2 and faith_rho3 must be non-negative.")
+        if not (0.5 < self.faith_pi_thr < 1.0):
+            raise ValueError("faith_pi_thr must be within (0.5, 1).")
+        if self.faith_fista_max_iter < 1:
+            raise ValueError("faith_fista_max_iter must be positive.")
+        if self.faith_fista_tol <= 0:
+            raise ValueError("faith_fista_tol must be positive.")
+        if self.faith_lambda_path_size < 3:
+            raise ValueError("faith_lambda_path_size must be at least 3.")
+        if self.faith_min_metabolite_support < 1:
+            raise ValueError("faith_min_metabolite_support must be at least 1.")
         self.known_salt_gene_file = (
             None if self.known_salt_gene_file is None else str(self.known_salt_gene_file).strip() or None
         )

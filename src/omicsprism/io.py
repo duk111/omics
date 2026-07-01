@@ -275,7 +275,7 @@ def preprocess_adata(
     missing_feature_threshold: float = 0.5,
     knn_neighbors: int = 5,
     trans_log2: bool = False,
-    metab_log2: bool = True,
+    metab_log2: bool = False,
 ) -> ad.AnnData:
     """Apply filtering, optional log transformation, KNN imputation, variance filtering, and scaling."""
     if "metabolomics" not in adata.obsm:

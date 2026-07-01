@@ -1,13 +1,13 @@
 from __future__ import annotations
 
-# -- Result table file name constants (core association only, no modules) --------------------
+# -- Result table file name constants (FAITH-Net core association only) ----------------------
 TABLE_FILE_PREFIXES = {
-    "metabolite_summary": "T01_LOENet_Metabolite_Summary.csv",
-    "causal_network": "T02_LOENet_Causal_Network.csv",
-    "all_edges": "T03_LOENet_All_Candidate_Edges.csv",
-    "gene_summary": "T04_LOENet_Gene_Summary.csv",
-    "env_summary": "T05_LOENet_EnvType_Summary.csv",
-    "known_gene_validation": "T06_LOENet_KnownGene_Validation.csv",
+    "metabolite_summary": "T01_FAITH_Metabolite_Summary.csv",
+    "causal_network": "T02_FAITH_Causal_Network.csv",
+    "all_edges": "T03_FAITH_All_Candidate_Edges.csv",
+    "gene_ranking": "T04_FAITH_Gene_Ranking.csv",
+    "known_gene_validation": "T05_FAITH_KnownGene_TopK_Validation.csv",
+    "gamma_sensitivity": "T06_FAITH_Gamma_Sensitivity.csv",
 }
 
 # -- Obsolete file names to clean up in the output directory ---------------------------------
@@ -24,6 +24,12 @@ OBSOLETE_TABLE_FILES = (
     "T09_Module_Metabolite_Association.csv",
     "T10_Module_Summary.csv",
     "T99_Metabolite_Gene_Scoring_Audit.csv",
+    "T01_LOENet_Metabolite_Summary.csv",
+    "T02_LOENet_Causal_Network.csv",
+    "T03_LOENet_All_Candidate_Edges.csv",
+    "T04_LOENet_Gene_Summary.csv",
+    "T05_LOENet_EnvType_Summary.csv",
+    "T06_LOENet_KnownGene_Validation.csv",
 )
 
 __all__ = [

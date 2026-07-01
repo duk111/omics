@@ -19,7 +19,7 @@ def aggregate_replicates_with_variance(
     required = {"environment", "variety", "treatment", "time"}
     missing = sorted(required.difference(meta_df.columns))
     if missing:
-        raise ValueError(f"Missing LOENet sample metadata columns: {missing}")
+        raise ValueError(f"Missing FAITH-Net sample metadata columns: {missing}")
 
     meta = meta_df.loc[gene_df.index].copy()
     meta["environment"] = meta["environment"].astype(str)

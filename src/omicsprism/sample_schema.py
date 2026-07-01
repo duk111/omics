@@ -2,8 +2,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import re
+from typing import TYPE_CHECKING
 
-import anndata as ad
+if TYPE_CHECKING:
+    import anndata as ad
 
 
 @dataclass(frozen=True)
@@ -20,12 +22,12 @@ _SAMPLE_PATTERN = re.compile(r"^([HJ])([SC])(\d{2})_R(\d+)$")
 
 
 def parse_sample_name(sample_id: str) -> SampleInfo:
-    """Parse sample IDs such as HS04_R1 into LOENet metadata fields."""
+    """Parse sample IDs such as HS04_R1 into FAITH-Net metadata fields."""
     clean_id = str(sample_id).strip()
     match = _SAMPLE_PATTERN.match(clean_id)
     if match is None:
         raise ValueError(
-            "Invalid sample name for LOENet. Expected format like HS04_R1, "
+            "Invalid sample name for FAITH-Net. Expected format like HS04_R1, "
             f"got: {sample_id!r}."
         )
 
@@ -40,8 +42,8 @@ def parse_sample_name(sample_id: str) -> SampleInfo:
     )
 
 
-def attach_sample_schema(adata: ad.AnnData) -> ad.AnnData:
-    """Attach parsed LOENet sample metadata to ``adata.obs``."""
+def attach_sample_schema(adata: "ad.AnnData") -> "ad.AnnData":
+    """Attach parsed FAITH-Net sample metadata to ``adata.obs``."""
     result = adata.copy()
     infos = [parse_sample_name(sample_id) for sample_id in result.obs_names.astype(str)]
     result.obs["sample_id"] = [info.sample_id for info in infos]
