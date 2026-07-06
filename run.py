@@ -28,12 +28,8 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--knn-neighbors", default=5, type=int)
     parser.add_argument("--trans-log2", action="store_true", default=False)
     parser.add_argument("--metab-log2", action="store_true", default=False)
-    parser.add_argument("--max-lag", default=3, type=int)
+    parser.add_argument("--max-lag", default=2, type=int)
     parser.add_argument("--n-pcs", default=2, type=int)
-    parser.add_argument("--candidate-top-corr", default=300, type=int)
-    parser.add_argument("--candidate-top-lag", default=300, type=int)
-    parser.add_argument("--candidate-top-mi", default=300, type=int)
-    parser.add_argument("--max-candidate-genes", default=300, type=int)
     parser.add_argument("--orthogonal-model", default="ridge", type=str)
     parser.add_argument("--crossfit", default="leave-one-environment-out", type=str)
     parser.add_argument("--bootstrap", default=100, type=int)
@@ -42,7 +38,6 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--faith-rho3", default=0.2, type=float)
     parser.add_argument("--faith-pi-thr", default=0.75, type=float)
     parser.add_argument("--faith-fista-max-iter", default=300, type=int)
-    parser.add_argument("--faith-min-metabolite-support", default=2, type=int)
     parser.add_argument("--known-salt-gene-file", default=None, type=str)
     parser.add_argument("--n-threads", default=-1, type=int)
     parser.add_argument("--log-level", default="INFO", type=str)
@@ -62,10 +57,6 @@ def main() -> None:
         metab_log2=args.metab_log2,
         max_lag=args.max_lag,
         n_pcs=args.n_pcs,
-        candidate_top_corr=args.candidate_top_corr,
-        candidate_top_lag=args.candidate_top_lag,
-        candidate_top_mi=args.candidate_top_mi,
-        max_candidate_genes=args.max_candidate_genes,
         orthogonal_model=args.orthogonal_model,
         crossfit=args.crossfit,
         bootstrap=args.bootstrap,
@@ -76,7 +67,6 @@ def main() -> None:
         faith_rho3=args.faith_rho3,
         faith_pi_thr=args.faith_pi_thr,
         faith_fista_max_iter=args.faith_fista_max_iter,
-        faith_min_metabolite_support=args.faith_min_metabolite_support,
         known_salt_gene_file=args.known_salt_gene_file,
         n_threads=args.n_threads,
         log_level=args.log_level,

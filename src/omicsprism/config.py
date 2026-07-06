@@ -29,13 +29,9 @@ class AnalysisConfig:
     fdr_alpha: float = 0.05
 
     # -- FAITH-Net -------------------------------------------------------------------
-    max_lag: int = 3
+    max_lag: int = 2
     use_delta_y: bool = True
     n_pcs: int = 2
-    candidate_top_corr: int = 300
-    candidate_top_lag: int = 200
-    candidate_top_mi: int = 300
-    max_candidate_genes: int = 300
     orthogonal_model: str = "ridge"
     crossfit: str = "leave-one-environment-out"
     bootstrap: int = 100
@@ -55,7 +51,6 @@ class AnalysisConfig:
     faith_fista_max_iter: int = 300
     faith_fista_tol: float = 1e-4
     faith_lambda_path_size: int = 18
-    faith_min_metabolite_support: int = 2
 
     # -- XGBoost --------------------------------------------------------------------
     xgb_n_estimators: int = 200
@@ -108,14 +103,10 @@ class AnalysisConfig:
             raise ValueError("fdr_alpha must be within (0, 1].")
         if not (0 < self.selection_ratio <= 1):
             raise ValueError("selection_ratio must be within (0, 1].")
-        if self.max_lag < 1:
-            raise ValueError("max_lag must be at least 1.")
+        if self.max_lag < 0:
+            raise ValueError("max_lag must be non-negative.")
         if self.n_pcs < 0:
             raise ValueError("n_pcs must be non-negative.")
-        if self.candidate_top_corr < 1 or self.candidate_top_lag < 1 or self.candidate_top_mi < 1:
-            raise ValueError("candidate top-k parameters must be at least 1.")
-        if self.max_candidate_genes < 1:
-            raise ValueError("max_candidate_genes must be at least 1.")
         self.orthogonal_model = str(self.orthogonal_model).lower().strip()
         if self.orthogonal_model != "ridge":
             raise ValueError("orthogonal_model currently supports only 'ridge'.")
@@ -154,8 +145,6 @@ class AnalysisConfig:
             raise ValueError("faith_fista_tol must be positive.")
         if self.faith_lambda_path_size < 3:
             raise ValueError("faith_lambda_path_size must be at least 3.")
-        if self.faith_min_metabolite_support < 1:
-            raise ValueError("faith_min_metabolite_support must be at least 1.")
         self.known_salt_gene_file = (
             None if self.known_salt_gene_file is None else str(self.known_salt_gene_file).strip() or None
         )

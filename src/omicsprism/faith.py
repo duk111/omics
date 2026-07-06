@@ -12,7 +12,7 @@ from sklearn.linear_model import RidgeCV
 from sklearn.metrics import average_precision_score
 
 from . import causal
-from .temporal import aggregate_replicates_with_variance, compute_delta_y
+from .temporal import aggregate_replicates_with_variance
 from .utils import get_logger
 
 logger = get_logger()
@@ -22,6 +22,7 @@ if TYPE_CHECKING:
 
 
 ENV_ORDER = ("HS", "HC", "JS", "JC")
+FAITH_PRESCREEN_TOP_GENES = 850
 FACTOR_CONTRASTS = {
     "variety": {"HS": 1.0, "HC": 1.0, "JS": -1.0, "JC": -1.0},
     "treatment": {"HS": 1.0, "HC": -1.0, "JS": 1.0, "JC": -1.0},
@@ -98,40 +99,152 @@ def _build_faith_confounder_matrix(sample_df: pd.DataFrame, pc_df: pd.DataFrame)
     return confounders.replace([np.inf, -np.inf], np.nan).fillna(0.0)
 
 
-def _abs_corr_vector(x: np.ndarray, y: np.ndarray) -> np.ndarray:
-    x_arr = np.asarray(x, dtype=float)
-    y_arr = np.asarray(y, dtype=float).reshape(-1)
-    if x_arr.ndim != 2 or x_arr.shape[0] != y_arr.shape[0] or x_arr.shape[0] < 3:
-        return np.zeros(x_arr.shape[1] if x_arr.ndim == 2 else 0, dtype=float)
-    x_centered = x_arr - np.nanmean(x_arr, axis=0, keepdims=True)
-    y_centered = y_arr - np.nanmean(y_arr)
-    x_norm = np.sqrt(np.nansum(x_centered**2, axis=0))
-    y_norm = float(np.sqrt(np.nansum(y_centered**2)))
-    denom = x_norm * y_norm
-    corr = np.zeros(x_arr.shape[1], dtype=float)
+def _ordinal_rank_desc(series: pd.Series) -> pd.Series:
+    work = pd.DataFrame({"Score": series.astype(float)})
+    work["_Gene"] = work.index.astype(str)
+    ordered = work.sort_values(["Score", "_Gene"], ascending=[False, True], kind="mergesort").index
+    ranks = pd.Series(np.arange(1, len(ordered) + 1, dtype=int), index=ordered)
+    return ranks.reindex(series.index).astype(int)
+
+
+def _pearson_abs_corr_matrix(genes: np.ndarray, metabolites: np.ndarray) -> np.ndarray:
+    genes_centered = genes - genes.mean(axis=0, keepdims=True)
+    metabolites_centered = metabolites - metabolites.mean(axis=0, keepdims=True)
+    gene_norm = np.sqrt(np.sum(genes_centered * genes_centered, axis=0))
+    metab_norm = np.sqrt(np.sum(metabolites_centered * metabolites_centered, axis=0))
+    denom = gene_norm[:, None] * metab_norm[None, :]
+    corr = np.zeros((genes.shape[1], metabolites.shape[1]), dtype=np.float64)
     valid = np.isfinite(denom) & (denom > 0)
-    if np.any(valid):
-        corr[valid] = np.nansum(x_centered[:, valid] * y_centered[:, None], axis=0) / denom[valid]
+    numerator = genes_centered.T @ metabolites_centered
+    corr[valid] = numerator[valid] / denom[valid]
     return np.abs(np.clip(np.nan_to_num(corr, nan=0.0), -1.0, 1.0))
 
 
-def _top_names(scores: pd.Series, top_k: int) -> list[str]:
-    if scores.empty:
-        return []
-    work = pd.DataFrame({"score": scores.astype(float)})
-    work["_gene"] = work.index.astype(str)
-    return (
-        work.sort_values(["score", "_gene"], ascending=[False, True], kind="mergesort")
-        .head(max(1, int(top_k)))
-        .index.astype(str)
-        .tolist()
+def _topk_mean_by_row(values: np.ndarray, k: int = 3) -> np.ndarray:
+    if values.size == 0 or values.shape[1] == 0:
+        return np.zeros(values.shape[0], dtype=np.float64)
+    top_k = min(int(k), values.shape[1])
+    top_values = np.partition(values, -top_k, axis=1)[:, -top_k:]
+    return top_values.mean(axis=1)
+
+
+def _lagged_gene_metabolite_state_frames(
+    gene_mean: pd.DataFrame,
+    metab_mean: pd.DataFrame,
+    lag: int,
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    if lag < 0:
+        raise ValueError("FAITH-Net prescreen MAS supports non-negative lag values.")
+
+    if lag == 0:
+        common_index = gene_mean.index.intersection(metab_mean.index)
+        return gene_mean.loc[common_index], metab_mean.loc[common_index]
+
+    gene_rows = []
+    metab_rows = []
+    for environment, time in metab_mean.index:
+        gene_key = (str(environment), int(time) - lag)
+        metab_key = (environment, time)
+        if gene_key in gene_mean.index:
+            gene_rows.append(gene_mean.loc[gene_key])
+            metab_rows.append(metab_mean.loc[metab_key])
+    if not gene_rows:
+        return (
+            pd.DataFrame(columns=gene_mean.columns, dtype=float),
+            pd.DataFrame(columns=metab_mean.columns, dtype=float),
+        )
+    return pd.DataFrame(gene_rows), pd.DataFrame(metab_rows)
+
+
+def _lagged_top3_pearson_mas(
+    gene_mean: pd.DataFrame,
+    metab_mean: pd.DataFrame,
+    lags: tuple[int, ...] = (0, 1, 2),
+) -> pd.Series:
+    """Mean of the top three absolute gene-metabolite Pearson correlations over lags."""
+    lag_corrs = []
+    for lag in lags:
+        gene_lagged, metab_lagged = _lagged_gene_metabolite_state_frames(gene_mean, metab_mean, lag)
+        genes = gene_lagged.to_numpy(dtype=np.float64)
+        metabolites = metab_lagged.to_numpy(dtype=np.float64)
+        if genes.shape[0] < 3 or genes.shape[1] == 0 or metabolites.shape[1] == 0:
+            continue
+        lag_corrs.append(_pearson_abs_corr_matrix(genes, metabolites))
+
+    if not lag_corrs:
+        return pd.Series(0.0, index=gene_mean.columns.astype(str), dtype=float)
+    all_corrs = np.concatenate(lag_corrs, axis=1)
+    mas = _topk_mean_by_row(all_corrs, k=3)
+    return pd.Series(mas, index=gene_mean.columns.astype(str), dtype=float)
+
+
+def _salt_response_top3_strength(
+    gene_mean: pd.DataFrame,
+) -> pd.Series:
+    contrast_blocks = []
+    for salt_environment, control_environment in (("HS", "HC"), ("JS", "JC")):
+        if (
+            salt_environment not in gene_mean.index.get_level_values("environment")
+            or control_environment not in gene_mean.index.get_level_values("environment")
+        ):
+            continue
+        salt = gene_mean.xs(salt_environment, level="environment").sort_index()
+        control = gene_mean.xs(control_environment, level="environment").sort_index()
+        common_times = salt.index.intersection(control.index)
+        if len(common_times) == 0:
+            continue
+        contrast_blocks.append(
+            np.abs(
+                salt.loc[common_times].to_numpy(dtype=np.float64)
+                - control.loc[common_times].to_numpy(dtype=np.float64)
+            )
+        )
+
+    if not contrast_blocks:
+        return pd.Series(0.0, index=gene_mean.columns.astype(str), dtype=float)
+    contrasts = np.vstack(contrast_blocks)
+    top_k = min(3, contrasts.shape[0])
+    strength = np.partition(contrasts, -top_k, axis=0)[-top_k:, :].mean(axis=0)
+    return pd.Series(strength, index=gene_mean.columns.astype(str), dtype=float)
+
+
+def _global_salt_mas_prescreen(
+    gene_mean: pd.DataFrame,
+    metab_mean: pd.DataFrame,
+    *,
+    top_k: int = FAITH_PRESCREEN_TOP_GENES,
+) -> tuple[list[str], pd.DataFrame]:
+    """Global high-recall prescreen from salt-response and lagged MAS min-rank union."""
+    s_salt = _salt_response_top3_strength(gene_mean)
+    mas = _lagged_top3_pearson_mas(gene_mean, metab_mean)
+
+    rank_s_salt = _ordinal_rank_desc(s_salt)
+    rank_mas = _ordinal_rank_desc(mas)
+    rank_best = pd.concat(
+        [rank_s_salt.rename("Rank_S_salt"), rank_mas.rename("Rank_MAS")],
+        axis=1,
+    ).min(axis=1)
+
+    table = pd.DataFrame(
+        {
+            "Gene": s_salt.index.astype(str),
+            "S_salt": s_salt.astype(float).to_numpy(),
+            "MAS": mas.reindex(s_salt.index).astype(float).fillna(0.0).to_numpy(),
+            "Rank_S_salt": rank_s_salt.reindex(s_salt.index).astype(int).to_numpy(),
+            "Rank_MAS": rank_mas.reindex(s_salt.index).astype(int).to_numpy(),
+            "Rank_best": rank_best.reindex(s_salt.index).astype(int).to_numpy(),
+        }
     )
+    table["PrescreenScore"] = 1.0 / table["Rank_best"].astype(float)
+    table = table.sort_values(["Rank_best", "Gene"], ascending=[True, True], kind="mergesort").reset_index(drop=True)
+    selected = table.head(max(1, int(top_k)))["Gene"].astype(str).tolist()
+    table["SelectedGlobalPrescreen"] = table["Gene"].astype(str).isin(selected).astype(int)
+    return selected, table
 
 
 def _build_lagged_design(
     gene_mean: pd.DataFrame,
     metab_mean: pd.DataFrame,
-    metab_delta: pd.DataFrame,
     metab_weight: pd.DataFrame,
     metabolite: str,
     genes: list[str],
@@ -141,15 +254,13 @@ def _build_lagged_design(
     x_rows: list[np.ndarray] = []
     max_lag = int(max_lag)
     for environment in ENV_ORDER:
-        if environment not in metab_delta.index.get_level_values("environment"):
+        if environment not in metab_mean.index.get_level_values("environment"):
             continue
-        delta_env = metab_delta.xs(environment, level="environment").sort_index()
-        for time in delta_env.index.astype(int).tolist():
-            if int(time) < max_lag + 1:
-                continue
+        metab_env = metab_mean.xs(environment, level="environment").sort_index()
+        for time in metab_env.index.astype(int).tolist():
             y_key = (environment, int(time))
             y_lag_key = (environment, int(time) - 1)
-            lag_keys = [(environment, int(time) - lag) for lag in range(1, max_lag + 1)]
+            lag_keys = [(environment, int(time) - lag) for lag in range(0, max_lag + 1)]
             if y_lag_key not in metab_mean.index or any(key not in gene_mean.index for key in lag_keys):
                 continue
             lag_blocks = [gene_mean.loc[key, genes].to_numpy(dtype=np.float32) for key in lag_keys]
@@ -160,69 +271,20 @@ def _build_lagged_design(
                     "treatment": environment[1],
                     "time": int(time),
                     "metabolite": str(metabolite),
-                    "y_delta": float(metab_delta.loc[y_key, metabolite]),
+                    "y_level": float(metab_mean.loc[y_key, metabolite]),
                     "y_lag1": float(metab_mean.loc[y_lag_key, metabolite]),
                     "weight": float(metab_weight.loc[y_key, metabolite]) if y_key in metab_weight.index else 1.0,
                 }
             )
             x_rows.append(np.concatenate(lag_blocks).astype(np.float32, copy=False))
     if not rows:
-        return pd.DataFrame(), np.empty((0, len(genes) * max_lag), dtype=np.float32)
+        return pd.DataFrame(), np.empty((0, len(genes) * (max_lag + 1)), dtype=np.float32)
     return pd.DataFrame(rows), np.vstack(x_rows).astype(np.float32, copy=False)
-
-
-def _prescreen_metabolite(
-    gene_mean: pd.DataFrame,
-    metab_mean: pd.DataFrame,
-    metab_delta: pd.DataFrame,
-    metab_weight: pd.DataFrame,
-    pc_df: pd.DataFrame,
-    metabolite: str,
-    config,
-) -> tuple[pd.DataFrame, dict[str, float]]:
-    genes = [str(gene) for gene in gene_mean.columns]
-    sample_df, x_all = _build_lagged_design(
-        gene_mean,
-        metab_mean,
-        metab_delta,
-        metab_weight,
-        metabolite,
-        genes,
-        int(config.max_lag),
-    )
-    if sample_df.empty or x_all.shape[0] < 6:
-        return pd.DataFrame(columns=["Gene", "PrescreenScore"]), {}
-
-    confounders = _build_faith_confounder_matrix(sample_df, pc_df)
-    y_tilde, x_tilde = causal.residualize_matrix_crossfit(
-        sample_df["y_delta"].to_numpy(dtype=float),
-        x_all,
-        confounders,
-        sample_df["environment"].to_numpy(dtype=str),
-        weights=sample_df["weight"].to_numpy(dtype=float),
-        model_type=config.orthogonal_model,
-    )
-    max_lag = int(config.max_lag)
-    score_by_lag = []
-    for lag_idx in range(max_lag):
-        cols = np.arange(lag_idx * len(genes), (lag_idx + 1) * len(genes))
-        score_by_lag.append(_abs_corr_vector(x_tilde[:, cols], y_tilde))
-    scores = np.max(np.vstack(score_by_lag), axis=0)
-    score_series = pd.Series(scores, index=pd.Index(genes, name="Gene"), dtype=float)
-    selected = _top_names(score_series, int(config.max_candidate_genes))
-    candidate_df = pd.DataFrame(
-        {
-            "Gene": selected,
-            "PrescreenScore": [float(score_series.loc[gene]) for gene in selected],
-        }
-    )
-    return candidate_df, {gene: float(value) for gene, value in score_series.loc[selected].items()}
 
 
 def _residualize_and_anchor_task(
     gene_mean: pd.DataFrame,
     metab_mean: pd.DataFrame,
-    metab_delta: pd.DataFrame,
     metab_weight: pd.DataFrame,
     pc_df: pd.DataFrame,
     metabolite: str,
@@ -237,7 +299,6 @@ def _residualize_and_anchor_task(
     sample_df, x = _build_lagged_design(
         gene_mean,
         metab_mean,
-        metab_delta,
         metab_weight,
         metabolite,
         genes,
@@ -255,7 +316,7 @@ def _residualize_and_anchor_task(
     confounders = _build_faith_confounder_matrix(sample_df, pc_df)
     weights = sample_df["weight"].to_numpy(dtype=float)
     y_tilde, x_tilde = causal.residualize_matrix_crossfit(
-        sample_df["y_delta"].to_numpy(dtype=float),
+        sample_df["y_level"].to_numpy(dtype=float),
         x,
         confounders,
         sample_df["environment"].to_numpy(dtype=str),
@@ -426,7 +487,7 @@ def fit_tree_guided_multitask(
     t_value = 1.0
     lipschitz = _estimate_lipschitz(tasks)
     step = 1.0 / lipschitz
-    prev_obj = np.inf
+    prev_obj: float | None = None
     objective = np.inf
     n_iter = 0
 
@@ -435,7 +496,7 @@ def fit_tree_guided_multitask(
         beta_next = _prox_tree(z - step * grad, step, lambda1, lambda2, lambda3)
         smooth_next, _ = _loss_and_gradient(beta_next, tasks, n_genes, max_lag)
         objective = smooth_next + _penalty(beta_next, lambda1, lambda2, lambda3)
-        if abs(prev_obj - objective) <= float(tol) * max(1.0, abs(prev_obj)):
+        if prev_obj is not None and abs(prev_obj - objective) <= float(tol) * max(1.0, abs(prev_obj)):
             beta = beta_next
             n_iter = iter_idx
             break
@@ -655,9 +716,10 @@ def _invariance_deviation_for_gamma(tasks: list[FaithTask]) -> tuple[float, floa
 
 def _joint_invariance_deviation_for_gamma(tasks: list[FaithTask], config) -> tuple[float, float]:
     deviations = []
-    n_genes = int(tasks[0].x.shape[1] // int(config.max_lag)) if tasks else 0
+    lag_count = int(config.max_lag) + 1
+    n_genes = int(tasks[0].x.shape[1] // lag_count) if tasks else 0
     n_metabolites = len(tasks)
-    max_lag = int(config.max_lag)
+    max_lag = lag_count
     if n_genes <= 0 or n_metabolites <= 0:
         return 0.0, 0.0
 
@@ -700,12 +762,12 @@ def _joint_invariance_deviation_for_gamma(tasks: list[FaithTask], config) -> tup
 
 
 def _select_gamma(
-    base_inputs: tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, pd.DataFrame, pd.DataFrame],
+    base_inputs: tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, pd.DataFrame],
     metabolites: list[str],
     genes: list[str],
     config,
 ) -> tuple[float, float, pd.DataFrame]:
-    gene_mean, metab_mean, metab_delta, metab_weight, pc_df = base_inputs
+    gene_mean, metab_mean, metab_weight, pc_df = base_inputs
     gamma_records = []
     proxy_scores = []
     for gamma in config.faith_gamma_v_grid:
@@ -714,7 +776,6 @@ def _select_gamma(
             task = _residualize_and_anchor_task(
                 gene_mean,
                 metab_mean,
-                metab_delta,
                 metab_weight,
                 pc_df,
                 metabolite,
@@ -756,7 +817,6 @@ def _select_gamma(
             task = _residualize_and_anchor_task(
                 gene_mean,
                 metab_mean,
-                metab_delta,
                 metab_weight,
                 pc_df,
                 metabolite,
@@ -838,32 +898,39 @@ def _build_edge_tables(
     pi_g: np.ndarray,
     pi_gm: np.ndarray,
     lag_freq: np.ndarray,
-    prescreen_scores: dict[tuple[str, str], float],
+    prescreen_info: pd.DataFrame,
     config,
 ) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
     rows = []
-    max_lag = int(config.max_lag)
+    lag_count = int(config.max_lag) + 1
+    prescreen_lookup = prescreen_info.set_index("Gene", drop=False) if not prescreen_info.empty else pd.DataFrame()
     for m_idx, task in enumerate(tasks):
         for g_idx, gene in enumerate(genes):
             coef = final_fit.beta[g_idx, m_idx, :]
             best_lag_idx = int(np.argmax(np.abs(coef)))
             theta = float(coef[best_lag_idx])
             edge_pi = float(pi_gm[g_idx, m_idx])
-            theta_env = _theta_by_environment(task, coef, g_idx, max_lag)
+            theta_env = _theta_by_environment(task, coef, g_idx, lag_count)
+            info = prescreen_lookup.loc[gene] if gene in prescreen_lookup.index else None
             rows.append(
                 {
                     "Gene": gene,
                     "Metabolite": task.metabolite,
-                    "Direction": f"{gene}(t-{best_lag_idx + 1}) -> Delta{task.metabolite}(t)",
-                    "BestLag": int(best_lag_idx + 1),
+                    "Direction": f"{gene}(t-{best_lag_idx}) -> {task.metabolite}(t)",
+                    "BestLag": int(best_lag_idx),
                     "Theta": theta,
                     "Sign": "positive" if theta >= 0 else "negative",
                     "Pi_g": float(pi_g[g_idx]),
                     "Pi_gm": edge_pi,
-                    "LagFreq_l1": float(lag_freq[g_idx, m_idx, 0]) if max_lag >= 1 else 0.0,
-                    "LagFreq_l2": float(lag_freq[g_idx, m_idx, 1]) if max_lag >= 2 else 0.0,
-                    "LagFreq_l3": float(lag_freq[g_idx, m_idx, 2]) if max_lag >= 3 else 0.0,
-                    "PrescreenScore": float(prescreen_scores.get((task.metabolite, gene), 0.0)),
+                    "LagFreq_l0": float(lag_freq[g_idx, m_idx, 0]) if lag_count >= 1 else 0.0,
+                    "LagFreq_l1": float(lag_freq[g_idx, m_idx, 1]) if lag_count >= 2 else 0.0,
+                    "LagFreq_l2": float(lag_freq[g_idx, m_idx, 2]) if lag_count >= 3 else 0.0,
+                    "PrescreenScore": float(info["PrescreenScore"]) if info is not None else 0.0,
+                    "S_salt": float(info["S_salt"]) if info is not None else 0.0,
+                    "MAS": float(info["MAS"]) if info is not None else 0.0,
+                    "Rank_S_salt": int(info["Rank_S_salt"]) if info is not None else 0,
+                    "Rank_MAS": int(info["Rank_MAS"]) if info is not None else 0,
+                    "Rank_best": int(info["Rank_best"]) if info is not None else 0,
                     "KnownSaltGene": int(gene in known_set),
                     "NetworkLevel": "causal_network" if edge_pi >= float(config.faith_pi_thr) else "all_edges",
                     **theta_env,
@@ -1002,42 +1069,17 @@ def run_faith_net(adata: ad.AnnData, config, known_genes: Iterable[str] = ()) ->
         adata.obs,
         eps=float(config.reliability_weight_epsilon),
     )
-    metab_delta = compute_delta_y(metab_mean)
     pc_df = causal.build_global_expression_pcs(gene_mean, n_pcs=int(config.n_pcs))
     metabolites = [str(name) for name in metab_mean.columns]
 
-    logger.info("FAITH-Net prescreening %d metabolites.", len(metabolites))
-    candidate_counts: dict[str, int] = {}
-    prescreen_scores: dict[tuple[str, str], float] = {}
-    candidate_union: set[str] = set()
-    candidate_support_counts: dict[str, int] = {}
-    for idx, metabolite in enumerate(metabolites):
-        candidates, scores = _prescreen_metabolite(
-            gene_mean,
-            metab_mean,
-            metab_delta,
-            metab_weight,
-            pc_df,
-            metabolite,
-            config,
-        )
-        selected_genes = candidates["Gene"].astype(str).tolist() if not candidates.empty else []
-        candidate_counts[metabolite] = int(len(selected_genes))
-        candidate_union.update(selected_genes)
-        for gene in selected_genes:
-            candidate_support_counts[gene] = candidate_support_counts.get(gene, 0) + 1
-        for gene, score in scores.items():
-            prescreen_scores[(metabolite, gene)] = float(score)
-        logger.info(
-            "FAITH-Net metabolite %d/%d %s: %d prescreen candidates.",
-            idx + 1,
-            len(metabolites),
-            metabolite,
-            candidate_counts[metabolite],
-        )
-
-    min_support = int(config.faith_min_metabolite_support)
-    genes = sorted(gene for gene in candidate_union if candidate_support_counts.get(gene, 0) >= min_support)
+    logger.info("FAITH-Net global S_salt/MAS prescreening top %d genes.", FAITH_PRESCREEN_TOP_GENES)
+    genes, prescreen_info_all = _global_salt_mas_prescreen(
+        gene_mean,
+        metab_mean,
+        top_k=FAITH_PRESCREEN_TOP_GENES,
+    )
+    prescreen_info = prescreen_info_all.loc[prescreen_info_all["SelectedGlobalPrescreen"].eq(1)].copy()
+    candidate_counts: dict[str, int] = {metabolite: int(len(genes)) for metabolite in metabolites}
     if not genes:
         empty = pd.DataFrame()
         return {
@@ -1049,19 +1091,21 @@ def run_faith_net(adata: ad.AnnData, config, known_genes: Iterable[str] = ()) ->
             "gamma_sensitivity": empty,
             "metadata": {
                 "algorithm": "FAITH-Net",
-                "n_candidate_genes_before_support_filter": int(len(candidate_union)),
-                "candidate_min_metabolite_support": int(min_support),
+                "prescreen_method": "salt_response_lagged_mas_min_rank",
+                "prescreen_top_genes": int(FAITH_PRESCREEN_TOP_GENES),
+                "model_target": "metabolite_level",
+                "gene_lags": list(range(0, int(config.max_lag) + 1)),
+                "metabolite_lag1_confounder_retained": True,
                 "n_candidate_genes": 0,
             },
         }
 
     logger.info(
-        "FAITH-Net candidate union contains %d genes before support filter; %d genes remain with >=%d metabolite supports.",
-        len(candidate_union),
+        "FAITH-Net global S_salt/MAS prescreen selected %d genes from %d raw genes.",
         len(genes),
-        min_support,
+        gene_mean.shape[1],
     )
-    base_inputs = (gene_mean, metab_mean, metab_delta, metab_weight, pc_df)
+    base_inputs = (gene_mean, metab_mean, metab_weight, pc_df)
     gamma_v, gamma_vt, gamma_sensitivity = _select_gamma(base_inputs, metabolites, genes, config)
     gamma_t = float(config.faith_gamma_t)
     logger.info("FAITH-Net selected gamma_v=%s, gamma_t=%s, gamma_vt=%s.", gamma_v, gamma_t, gamma_vt)
@@ -1071,7 +1115,6 @@ def run_faith_net(adata: ad.AnnData, config, known_genes: Iterable[str] = ()) ->
         task = _residualize_and_anchor_task(
             gene_mean,
             metab_mean,
-            metab_delta,
             metab_weight,
             pc_df,
             metabolite,
@@ -1098,9 +1141,9 @@ def run_faith_net(adata: ad.AnnData, config, known_genes: Iterable[str] = ()) ->
 
     n_genes = len(genes)
     n_metabolites = len(tasks)
-    max_lag = int(config.max_lag)
+    lag_count = int(config.max_lag) + 1
     logger.info("FAITH-Net selecting lambda for target q=%d.", int(config.faith_q))
-    lambda1, lambda_path, final_fit = _select_lambda(tasks, n_genes, n_metabolites, max_lag, config)
+    lambda1, lambda_path, final_fit = _select_lambda(tasks, n_genes, n_metabolites, lag_count, config)
     logger.info("FAITH-Net selected lambda1=%g.", lambda1)
 
     logger.info("FAITH-Net running CPSS with B=%d.", int(config.bootstrap))
@@ -1108,7 +1151,7 @@ def run_faith_net(adata: ad.AnnData, config, known_genes: Iterable[str] = ()) ->
         tasks,
         n_genes,
         n_metabolites,
-        max_lag,
+        lag_count,
         lambda1,
         config,
     )
@@ -1120,7 +1163,7 @@ def run_faith_net(adata: ad.AnnData, config, known_genes: Iterable[str] = ()) ->
         pi_g,
         pi_gm,
         lag_freq,
-        prescreen_scores,
+        prescreen_info,
         config,
     )
     known_validation = _validate_known_genes(gene_ranking, known_set)
@@ -1131,8 +1174,11 @@ def run_faith_net(adata: ad.AnnData, config, known_genes: Iterable[str] = ()) ->
         "n_samples": int(adata.n_obs),
         "n_aggregated_timepoints": int(gene_mean.shape[0]),
         "n_genes_raw": int(gene_mean.shape[1]),
-        "n_candidate_genes_before_support_filter": int(len(candidate_union)),
-        "candidate_min_metabolite_support": int(min_support),
+        "prescreen_method": "salt_response_lagged_mas_min_rank",
+        "prescreen_top_genes": int(FAITH_PRESCREEN_TOP_GENES),
+        "model_target": "metabolite_level",
+        "gene_lags": list(range(0, int(config.max_lag) + 1)),
+        "metabolite_lag1_confounder_retained": True,
         "n_candidate_genes": int(n_genes),
         "n_metabolites": int(n_metabolites),
         "n_candidate_edges": int(len(all_edges)),
